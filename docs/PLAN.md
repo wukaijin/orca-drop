@@ -229,8 +229,26 @@ strip = true          # 剥离符号表与调试信息
 | **Bot 已有会话** | `orca orchestration send --to bot:<name> --chat <id> --type handoff --from orca-drop --subject <title> --body-file <message.md>` | 直达指定 Bot 的已有对话线程 |
 | **Bot 新建会话** | `orca orchestration send --to bot:<name> --chat new --type handoff --from orca-drop --subject <title> --body-file <message.md>` | 为该内容新开一个干净的 Bot 会话 |
 | **Bot Home Chat** | `orca orchestration send --to bot:<name> --type handoff --from orca-drop --subject <title> --body-file <message.md>` | 省略 `--chat`，投递到 Bot 默认主会话 |
-| **Bot 可选 Item 附件模式** | 1) `orca bot item add --for bot:<name> ... --json`（获取 `<n>`）<br/>2) `orca orchestration send --to bot:<name> --item <n> --file <img1> [--file <img2> ...] --type handoff --from orca-drop --subject <title> --body-file <message.md>` | 当需要让 Bot 原生挂接图片 Item 附件时启用（可在 M0 验证后决定作为默认或可选项） |
-| **Worktree 活跃 Agent 会话** | `orca orchestration send --to <agent.address> --type handoff --from orca-drop --subject <title> --body-file <message.md>` | 投递至 `orca worktree ps --json` 返回的 `agent.address`；具体参数（如是否支持 `--from orca-drop`、`--type` 取值及外部独立进程权限表现）**必须在 M0 阶段实测锁定** |
+| **Bot 可选 Item 附件模式** | `orca orchestration send --to bot:<name> --item <n> --file <img1> [--file <img2> ...] --type handoff --from orca-drop --subject <title> --body-file <message.md> --json` | 仅针对**已存在**的 Item `<n>`（可通过 `orca bot item list --bot <name> --json` 发现）；见第 5.5 节 M0 实测限制 |
+| **Worktree 活跃 Agent 会话** | `orca orchestration send --to <agent.address> --type handoff --from orca-drop --subject <title> --body-file <message.md> --json` | 投递至 `orca worktree ps --json` 返回的 `agent.address`（`orca_session_id:<uuid>` 或 `term_<id>`）；不可用 `orca terminal send` 投递 `orca_session_id:` |
+
+### 5.5 M0 外部进程实测结论（已锁定）
+
+在清除全部 `ORCA_*` 环境变量（包括 `ORCA_TERMINAL_HANDLE`、`ORCA_AGENT_SESSION_ID`、`ORCA_STRUCTURED_SESSION` 等）的外部独立进程环境中，已完成本机 Orca CLI（`C:\Users\zhulei\AppData\Local\Programs\orca\resources\bin\orca.exe`，版本 `1.4.302`）实测，锁定以下契约与限制：
+
+1. **统一 JSON 外壳**：所有 `--json` 输出遵循 `{ "id": string, "ok": bool, "result"?: T, "error"?: { "code": string, "message": string, "data"?: any }, "_meta"?: { "runtimeId": string } }`。
+2. **发现命令真实字段与去重规则**：
+   - `orca bot list --json` → `result.bots[]` 含 `id`、`name`、`agent`、`paused`、`linked`、`specialty`、`chats: { count, home }`；`result.unreachable[]` 含不可达远端环境。
+   - `orca bot chats --bot <name> --json` → `result.chats[]` 含 `id`、`title`、`lastActivityAt`、`lastAsked`、`lastSaid`、`home`、`homeOf`、`self`、`closed`。需过滤 `closed == true`，并用 `home == true` 区分 Home Chat 避免重复展示。
+   - `orca worktree ps --json` → `result.worktrees[]` 含 `workspaceKind`、`worktreeId`、`repo`、`path`、`branch`（如 `refs/heads/dev`，展示时需剥离 `refs/heads/`）、`displayName`、`bot`、`botHome`、`isArchived`、`status`、`agents[]`。
+   - **去重关键发现**：`orca worktree ps --json` 也会返回 Bot 专属工作区（`workspaceKind: "folder-workspace"`, `bot: "<name>"`, `botHome: true`）。构建「Worktree Agent 会话」列表时**必须排除 `bot != null || botHome == true`** 的条目，防止 Bot 会话重复出现。
+   - `agents[]` 条目包含 `paneKey`、`address`（`orca_session_id:<uuid>` 或 `term_<id>`）、`orcaSessionId`、`state`（`working`/`done` 等）、`agentType`、`prompt`、`taskTitle`、`displayName`、`conversationName`、`updatedAt`、`children`。
+3. **外部进程投递约束**：
+   - **必须显式传 `--from orca-drop`**：外部无 `ORCA_TERMINAL_HANDLE` 进程若省略 `--from`，CLI 会直接报错 `no_active_sender_terminal`；传入 `--from orca-drop` 后可通过调用方校验并路由至 Bot 与 Worktree Agent（`orca_session_id:...` / `term_...`）。
+   - **不可用 `orca terminal send` 投递 `orca_session_id:`**：实测返回 `terminal_unsupported_for_agent_session`，CLI 明确提示改用 `orca orchestration send`。
+   - **`orca bot item add` 不可从外部进程调用**：实测报错 `invalid_argument: Only a bot writes items, from one of its own chats.`；同时 `--file <path>` 强依赖 `--to bot:<name> --item <n>`（缺 `--item` 报 `invalid_argument`）。
+   - **已锁定投递策略**：默认投递统一使用 `--body-file <message.md>`（内嵌本机收件箱中修正后缀后的截图绝对路径）；若用户显式选择已有 Bot Item（可通过外部可正常调用的 `orca bot item list --bot <name> --json` 发现），再启用 `--item <n> --file <img...>` 原生附件模式。
+   - **实测范围说明**：M0 探针未向主人正在使用的真实会话发送干扰测试消息，真实端到端消息送达在 M4（或经授权的独立测试会话）中闭环验证。
 
 ### 5.4 错误处理与降级策略
 
@@ -314,35 +332,18 @@ orca-drop/
 ├── .gitignore                  # 忽略构建产物、签名证书与本地临时文件
 ├── docs/
 │   └── PLAN.md                 # 本文档：项目架构、规范与里程碑计划
-├── assets/
+├── packaging/
 │   ├── AppxManifest.xml        # Windows Sparse Package 清单（ShareTarget 注册）
-│   └── icons/                  # 应用图标（Square44x44 / Square150x150 / StoreLogo）
-├── scripts/
-│   ├── build-package.ps1       # Release 编译 + MakeAppx 生成稀疏包 .msix
-│   ├── install.ps1             # 生成/信任本地自签名证书 + SignTool + Add-AppxPackage 注册
-│   └── uninstall.ps1           # Remove-AppxPackage 卸载并清理证书（可选）
+│   ├── Assets/                 # 应用图标（Square44x44 / Square150x150 / StoreLogo）
+│   ├── install-sparse.ps1      # MakeAppx + 自签证书 + SignTool + Add-AppxPackage 注册脚本
+│   └── uninstall-sparse.ps1    # Remove-AppxPackage 卸载脚本
 └── src/
-    ├── main.rs                 # 程序入口：区分 ShareTarget 激活与 CLI Mock 调试模式
-    ├── share/
-    │   ├── mod.rs              # WinRT ShareTarget 激活、ShareOperation 生命周期管理
-    │   ├── payload.rs          # Text / Bitmap / StorageItems 提取与去重归一化
-    │   └── media.rs            # ZIP 安全解包与图片文件头魔数后缀修正
-    ├── orca/
-    │   ├── mod.rs              # Orca CLI 查找、无黑窗子进程封装与超时控制
-    │   ├── discovery.rs        # 并行发现 Bot 列表、Bot 会话与 Worktree Agent 会话
-    │   └── delivery.rs         # 收件箱落盘、message.md 生成与各路由投递命令拼装
-    ├── storage/
-    │   ├── mod.rs
-    │   ├── inbox.rs            # %LOCALAPPDATA%\OrcaDrop\inbox\<timestamp> 目录管理
-    │   └── config.rs           # %LOCALAPPDATA%\OrcaDrop\config.json（上次选择与配置记忆）
-    ├── ui/
-    │   ├── mod.rs              # tao 窗口生命周期、置顶/居中/高 DPI、wry WebView2 托管
-    │   ├── ipc.rs              # Rust <-> WebView2 JSON IPC 协议与本地缩略图自定义协议
-    │   └── assets/
-    │       ├── index.html      # 浮层静态页面（include_str! 嵌入二进制）
-    │       ├── style.css       # 浅/深色自适应紧凑样式
-    │       └── app.js          # 分组选择器、过滤、图片剔除、IME 友好快捷键逻辑
-    └── notify.rs               # Windows Toast 通知发送（成功/失败反馈）
+    ├── main.rs                 # 程序入口：ShareTarget 激活主流程与 CLI 本地模拟/探针参数
+    ├── share.rs                # WinRT ShareTarget 激活、DataPackageView 提取与 ReportCompleted
+    ├── payload.rs              # 文本/图片/ZIP 解包（防 Zip Slip）、魔数后缀修正与收件箱原子落盘
+    ├── orca.rs                 # Orca CLI 强类型会话发现与多路由投递命令构造器
+    ├── ui/                     # （M2）tao + wry WebView2 浮层、IPC 与内嵌静态页面
+    └── notify.rs               # （M2）Windows Toast 通知发送（成功/失败反馈）
 ```
 
 ---
