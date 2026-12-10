@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Windows packaging & signing artifacts
+/dist/
+/build/
+*.msix
+*.appx
+*.cer
+*.pfx
+*.pvk
+
+# Local runtime / debug outputs
+/tmp/
+*.log
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini
