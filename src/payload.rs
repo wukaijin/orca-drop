@@ -91,6 +91,69 @@ pub struct PersistedInbox {
     pub manifest: InboxManifest,
 }
 
+#[derive(Debug, Clone)]
+pub struct RebuiltDelivery {
+    pub message_md_path: PathBuf,
+    pub kept_image_paths: Vec<PathBuf>,
+    pub manifest: InboxManifest,
+}
+
+/// Rebuild `message.md` and `manifest.json` inside an existing persisted inbox using
+/// the user's final note and the subset of retained image `saved_name`s.
+pub fn rebuild_inbox_for_delivery(
+    inbox: &PersistedInbox,
+    user_note: Option<&str>,
+    kept_saved_names: &[String],
+) -> Result<RebuiltDelivery, String> {
+    let kept_set: HashSet<&str> = kept_saved_names.iter().map(String::as_str).collect();
+    let kept_images: Vec<SavedImageRecord> = inbox
+        .manifest
+        .images
+        .iter()
+        .filter(|img| kept_set.contains(img.saved_name.as_str()))
+        .cloned()
+        .collect();
+
+    let clean_note = user_note
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let message_md =
+        render_message_markdown(clean_note.as_deref(), &inbox.manifest.texts, &kept_images);
+    fs::write(&inbox.message_md_path, message_md.as_bytes()).map_err(|e| {
+        format!(
+            "failed to update message.md '{}': {}",
+            inbox.message_md_path.display(),
+            e
+        )
+    })?;
+
+    let mut updated_manifest = inbox.manifest.clone();
+    updated_manifest.user_note = clean_note;
+    updated_manifest.images = kept_images.clone();
+
+    let manifest_json = serde_json::to_string_pretty(&updated_manifest)
+        .map_err(|e| format!("failed to serialize updated manifest.json: {}", e))?;
+    fs::write(&inbox.manifest_path, manifest_json.as_bytes()).map_err(|e| {
+        format!(
+            "failed to update manifest.json '{}': {}",
+            inbox.manifest_path.display(),
+            e
+        )
+    })?;
+
+    let kept_image_paths = kept_images
+        .into_iter()
+        .map(|img| PathBuf::from(img.abs_path))
+        .collect();
+
+    Ok(RebuiltDelivery {
+        message_md_path: inbox.message_md_path.clone(),
+        kept_image_paths,
+        manifest: updated_manifest,
+    })
+}
+
 struct NormalizedImage {
     original_name: String,
     format: ImageFormat,
@@ -796,6 +859,66 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("drive prefix")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rebuilds_message_md_and_manifest_after_removing_images() {
+        let root = unique_test_dir("rebuild");
+        let raw = RawPayload {
+            source: "test".to_string(),
+            user_note: None,
+            texts: vec!["来自微信的报错信息".to_string()],
+            attachments: vec![
+                RawAttachment {
+                    name: "a.png".to_string(),
+                    bytes: sample_png(),
+                },
+                RawAttachment {
+                    name: "b.jpg".to_string(),
+                    bytes: sample_jpeg(),
+                },
+                RawAttachment {
+                    name: "c.webp".to_string(),
+                    bytes: sample_webp(),
+                },
+            ],
+        };
+
+        let persisted = process_and_persist(raw, Some(&root)).expect("persist initial");
+        assert_eq!(persisted.manifest.images.len(), 3);
+
+        // User removes img-02.jpg and adds a note
+        let rebuilt = rebuild_inbox_for_delivery(
+            &persisted,
+            Some("只保留第一和第三张截图"),
+            &["img-01.png".to_string(), "img-03.webp".to_string()],
+        )
+        .expect("rebuild delivery");
+
+        assert_eq!(rebuilt.kept_image_paths.len(), 2);
+        assert_eq!(rebuilt.manifest.images.len(), 2);
+        assert_eq!(rebuilt.manifest.images[0].saved_name, "img-01.png");
+        assert_eq!(rebuilt.manifest.images[1].saved_name, "img-03.webp");
+        assert_eq!(
+            rebuilt.manifest.user_note.as_deref(),
+            Some("只保留第一和第三张截图")
+        );
+
+        let md = fs::read_to_string(&rebuilt.message_md_path).expect("read rebuilt md");
+        assert!(md.contains("## 用户附言"));
+        assert!(md.contains("只保留第一和第三张截图"));
+        assert!(md.contains("## 附件截图（共 2 张）"));
+        assert!(md.contains("img-01.png"));
+        assert!(md.contains("img-03.webp"));
+        assert!(!md.contains("img-02.jpg"));
+
+        let saved_manifest: InboxManifest = serde_json::from_str(
+            &fs::read_to_string(&persisted.manifest_path).expect("read manifest"),
+        )
+        .expect("parse manifest");
+        assert_eq!(saved_manifest.images.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
     }

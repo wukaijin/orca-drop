@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,6 +89,38 @@ pub struct BotChatInfo {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
+pub struct BotItemListResult {
+    pub bot_id: Option<String>,
+    pub bot_name: String,
+    #[serde(default)]
+    pub items: Vec<BotItemInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct BotItemInfo {
+    pub uid: Option<String>,
+    pub number: u64,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub chat: Option<BotItemChatRef>,
+    pub last_activity_at: Option<u64>,
+    pub closed_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct BotItemChatRef {
+    pub id: String,
+    pub kind: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub struct WorktreePsResult {
     #[serde(default)]
     pub worktrees: Vec<WorktreeInfo>,
@@ -171,6 +204,7 @@ pub struct SessionEntry {
 pub enum SessionGroup {
     NewBotChat,
     BotChat,
+    BotItem,
     WorktreeAgent,
 }
 
@@ -178,6 +212,7 @@ pub enum SessionGroup {
 pub struct DiscoveryReport {
     pub new_bot_sessions: Vec<SessionEntry>,
     pub bot_sessions: Vec<SessionEntry>,
+    pub bot_items: Vec<SessionEntry>,
     pub worktree_agents: Vec<SessionEntry>,
     pub warnings: Vec<String>,
 }
@@ -197,8 +232,22 @@ pub struct OrcaClient {
 
 impl OrcaClient {
     pub fn detect() -> Self {
+        let cfg = crate::config::load_config(None);
+        Self::detect_with_config(&cfg)
+    }
+
+    pub fn detect_with_config(cfg: &AppConfig) -> Self {
         if let Ok(explicit) = std::env::var("ORCA_DROP_ORCA_BIN") {
             let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return Self {
+                    bin: PathBuf::from(trimmed),
+                };
+            }
+        }
+
+        if let Some(ref configured) = cfg.orca_bin {
+            let trimmed = configured.trim();
             if !trimmed.is_empty() {
                 return Self {
                     bin: PathBuf::from(trimmed),
@@ -260,21 +309,36 @@ impl OrcaClient {
                 let active_bots: Vec<BotInfo> =
                     bot_list.bots.into_iter().filter(|b| !b.paused).collect();
 
-                let chat_results: Vec<(BotInfo, Result<BotChatsResult, String>)> =
-                    std::thread::scope(|s| {
-                        let handles: Vec<_> = active_bots
-                            .into_iter()
-                            .map(|bot| {
-                                s.spawn(move || {
-                                    let res = self.list_bot_chats(&bot.name);
-                                    (bot, res)
-                                })
+                type BotDetailRow = (
+                    BotInfo,
+                    Result<BotChatsResult, String>,
+                    Result<BotItemListResult, String>,
+                );
+                let bot_details: Vec<BotDetailRow> = std::thread::scope(|s| {
+                    let handles: Vec<_> = active_bots
+                        .into_iter()
+                        .map(|bot| {
+                            s.spawn(move || {
+                                let (chats_res, items_res) = std::thread::scope(|inner| {
+                                    let chats_h = inner.spawn(|| self.list_bot_chats(&bot.name));
+                                    let items_h = inner.spawn(|| self.list_bot_items(&bot.name));
+                                    (
+                                        chats_h.join().unwrap_or_else(|_| {
+                                            Err("bot chats thread panicked".to_string())
+                                        }),
+                                        items_h.join().unwrap_or_else(|_| {
+                                            Err("bot items thread panicked".to_string())
+                                        }),
+                                    )
+                                });
+                                (bot, chats_res, items_res)
                             })
-                            .collect();
-                        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-                    });
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                });
 
-                for (bot, chats_res) in chat_results {
+                for (bot, chats_res, items_res) in bot_details {
                     let bot_name = bot.name.clone();
                     report.new_bot_sessions.push(SessionEntry {
                         id: format!("bot:new:{}", bot_name),
@@ -333,7 +397,9 @@ impl OrcaClient {
                                     label: format!("{} / Home Chat", bot_name),
                                     detail: None,
                                     state: Some("home".to_string()),
-                                    target: DeliveryTarget::BotHomeChat { bot_name },
+                                    target: DeliveryTarget::BotHomeChat {
+                                        bot_name: bot_name.clone(),
+                                    },
                                 });
                             }
                         }
@@ -348,8 +414,24 @@ impl OrcaClient {
                                 label: format!("{} / Home Chat", bot_name),
                                 detail: None,
                                 state: Some("home".to_string()),
-                                target: DeliveryTarget::BotHomeChat { bot_name },
+                                target: DeliveryTarget::BotHomeChat {
+                                    bot_name: bot_name.clone(),
+                                },
                             });
+                        }
+                    }
+
+                    match items_res {
+                        Ok(item_list) => {
+                            report
+                                .bot_items
+                                .extend(extract_bot_item_entries(&item_list));
+                        }
+                        Err(err) => {
+                            report.warnings.push(format!(
+                                "failed to fetch items for bot '{}': {}",
+                                bot_name, err
+                            ));
                         }
                     }
                 }
@@ -387,12 +469,16 @@ impl OrcaClient {
         parse_envelope(&stdout, "orca bot chats --json")
     }
 
+    pub fn list_bot_items(&self, bot_name: &str) -> Result<BotItemListResult, String> {
+        let stdout = self.run_orca(&["bot", "item", "list", "--bot", bot_name, "--json"])?;
+        parse_envelope(&stdout, "orca bot item list --json")
+    }
+
     pub fn list_worktrees(&self) -> Result<WorktreePsResult, String> {
         let stdout = self.run_orca(&["worktree", "ps", "--json"])?;
         parse_envelope(&stdout, "orca worktree ps --json")
     }
 
-    #[allow(dead_code)]
     pub fn deliver(&self, request: &DeliveryRequest) -> Result<serde_json::Value, String> {
         let args = build_delivery_args(request);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -461,6 +547,51 @@ pub fn parse_envelope<T: for<'de> Deserialize<'de>>(
     }
     env.result
         .ok_or_else(|| format!("{} returned ok=true with missing result", context))
+}
+
+/// Extract open Bot Items discovered via `orca bot item list --bot <name> --json`.
+/// When selected, delivery attaches all retained screenshots via `--item <n> --file <path>`.
+pub fn extract_bot_item_entries(item_list: &BotItemListResult) -> Vec<SessionEntry> {
+    let mut entries = Vec::new();
+    for item in &item_list.items {
+        if item.closed_at.is_some() {
+            continue;
+        }
+        let chat_hint = item
+            .chat
+            .as_ref()
+            .and_then(|c| c.title.as_deref())
+            .map(|t| format!("所属会话: {}", t));
+        let desc_hint = item
+            .description
+            .as_deref()
+            .map(|d| truncate_chars(&collapse_whitespace(d), 64));
+        let detail = match (chat_hint, desc_hint) {
+            (Some(c), Some(d)) => Some(format!("{} · {}", c, d)),
+            (Some(c), None) => Some(c),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        };
+
+        entries.push(SessionEntry {
+            id: format!("bot:item:{}:{}", item_list.bot_name, item.number),
+            group: SessionGroup::BotItem,
+            label: format!(
+                "{} / Item #{} · {}",
+                item_list.bot_name,
+                item.number,
+                truncate_chars(&item.title, 44)
+            ),
+            detail,
+            state: item.status.clone(),
+            target: DeliveryTarget::BotItemAttachment {
+                bot_name: item_list.bot_name.clone(),
+                item_number: item.number,
+                files: Vec::new(),
+            },
+        });
+    }
+    entries
 }
 
 /// Extract non-Bot active worktree agent sessions, filtering out Bot home workspaces
@@ -581,7 +712,6 @@ pub fn build_delivery_args(request: &DeliveryRequest) -> Vec<String> {
 }
 
 /// Derive a concise delivery subject (up to 32 chars) from user note, WeChat texts, or image count.
-#[allow(dead_code)]
 pub fn derive_subject(user_note: Option<&str>, texts: &[String], image_count: usize) -> String {
     if let Some(note) = user_note {
         if let Some(line) = first_non_empty_line(note) {
@@ -851,6 +981,57 @@ mod tests {
         assert!(wt_agent
             .windows(2)
             .any(|w| w[0] == "--to" && w[1] == "orca_session_id:abc"));
+    }
+
+    #[test]
+    fn parses_real_m2_bot_item_list_and_extracts_open_items() {
+        let items_json = r#"{
+          "id": "14597344-67aa-48c2-b71b-4369253fd096",
+          "ok": true,
+          "result": {
+            "botId": "c2b51be7-16bf-42e6-88db-80917cf380ee",
+            "botName": "Lucid",
+            "items": [
+              {
+                "uid": "ab0f7f69-d009-444b-88f4-8cf40a6cb99f",
+                "number": 3,
+                "title": "开发 Windows 微信转发到 Orca 小工具",
+                "description": "技术路线已定型：Rust + wry + Sparse Package",
+                "status": "in_progress",
+                "chat": {
+                  "id": "ceb06ebb-f70a-4c22-b084-69515918c671",
+                  "kind": "home",
+                  "title": "Home"
+                },
+                "lastActivityAt": 1796880504734,
+                "closedAt": null
+              },
+              {
+                "uid": "closed-item",
+                "number": 1,
+                "title": "已关闭任务",
+                "status": "done",
+                "closedAt": 1796800000000
+              }
+            ]
+          }
+        }"#;
+
+        let parsed: BotItemListResult = parse_envelope(items_json, "bot item list").unwrap();
+        let entries = extract_bot_item_entries(&parsed);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].group, SessionGroup::BotItem);
+        assert_eq!(entries[0].id, "bot:item:Lucid:3");
+        assert!(entries[0].label.contains("Lucid / Item #3"));
+        assert_eq!(entries[0].state.as_deref(), Some("in_progress"));
+        assert_eq!(
+            entries[0].target,
+            DeliveryTarget::BotItemAttachment {
+                bot_name: "Lucid".to_string(),
+                item_number: 3,
+                files: Vec::new(),
+            }
+        );
     }
 
     #[test]
