@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orca Drop</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="selector-section">
+      <div class="selector-bar">
+        <button id="targetTrigger" class="target-trigger" type="button" aria-expanded="false">
+          <span class="target-trigger-main">
+            <span id="targetBadge" class="target-badge">…</span>
+            <span id="targetLabel" class="target-label">正在加载 Orca 会话…</span>
+          </span>
+          <span class="trigger-meta">
+            <kbd>Ctrl+K</kbd>
+            <span class="chevron">▾</span>
+          </span>
+        </button>
+        <button id="refreshBtn" class="icon-btn" type="button" title="刷新会话列表">↻</button>
+      </div>
+
+      <div id="itemAttachBanner" class="item-banner hidden"></div>
+      <div id="discoveryWarn" class="warn-banner hidden"></div>
+
+      <div id="dropdown" class="dropdown hidden" role="listbox">
+        <div class="dropdown-search-wrap">
+          <input
+            id="searchInput"
+            class="dropdown-search"
+            type="text"
+            placeholder="搜索 Bot、会话、Item 标题、仓库或分支…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div id="sessionList" class="session-list"></div>
+      </div>
+    </header>
+
+    <main class="preview-section">
+      <section id="textCard" class="card hidden">
+        <div class="card-header">
+          <span id="textMeta" class="card-title">微信文本</span>
+          <button id="toggleTextBtn" class="link-btn hidden" type="button">展开全文</button>
+        </div>
+        <div id="textPreview" class="text-preview collapsed"></div>
+      </section>
+
+      <section id="imageCard" class="card hidden">
+        <div class="card-header">
+          <span id="imageMeta" class="card-title">截图附件</span>
+          <button id="restoreImagesBtn" class="link-btn hidden" type="button">恢复全部</button>
+        </div>
+        <div id="thumbStrip" class="thumb-strip"></div>
+      </section>
+
+      <div id="emptyPayload" class="empty-payload hidden">
+        未检测到文本或图片载荷，可直接输入附言后发送。
+      </div>
+    </main>
+
+    <footer class="composer-section">
+      <div id="errorBanner" class="error-banner hidden"></div>
+      <textarea
+        id="noteInput"
+        class="note-input"
+        rows="3"
+        placeholder="补充说明（可选，留空可直接发送）…"
+        spellcheck="false"
+      ></textarea>
+      <div class="footer-actions">
+        <div class="shortcuts">
+          <span><kbd>Esc</kbd> 取消</span>
+          <span><kbd>Ctrl+Enter</kbd> 发送</span>
+        </div>
+        <div class="btn-group">
+          <button id="cancelBtn" class="btn btn-secondary" type="button">取消</button>
+          <button id="sendBtn" class="btn btn-primary" type="button">发送到 Orca</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
