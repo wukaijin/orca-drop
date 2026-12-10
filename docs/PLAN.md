@@ -240,6 +240,7 @@ strip = true          # 剥离符号表与调试信息
 2. **发现命令真实字段与去重规则**：
    - `orca bot list --json` → `result.bots[]` 含 `id`、`name`、`agent`、`paused`、`linked`、`specialty`、`chats: { count, home }`；`result.unreachable[]` 含不可达远端环境。
    - `orca bot chats --bot <name> --json` → `result.chats[]` 含 `id`、`title`、`lastActivityAt`、`lastAsked`、`lastSaid`、`home`、`homeOf`、`self`、`closed`。需过滤 `closed == true`，并用 `home == true` 区分 Home Chat 避免重复展示。
+   - `orca bot item list --bot <name> --json`（M2 增强版实测锁定）→ 外部无会话进程必须传 `--bot <name>`（不传 `--bot` 报 `invalid_argument`，且不支持 `--for` 标志）；默认仅返回打开状态的 Item（`needs_you`/`in_progress`/`waiting`/`planned`，不含已关闭项），`result` 包含 `botId`、`botName`、`items[]`（每项含 `uid`、`number`、`title`、`description`、`status`、`chat: { id, kind, title }`、`lastActivityAt`、`closedAt`）。
    - `orca worktree ps --json` → `result.worktrees[]` 含 `workspaceKind`、`worktreeId`、`repo`、`path`、`branch`（如 `refs/heads/dev`，展示时需剥离 `refs/heads/`）、`displayName`、`bot`、`botHome`、`isArchived`、`status`、`agents[]`。
    - **去重关键发现**：`orca worktree ps --json` 也会返回 Bot 专属工作区（`workspaceKind: "folder-workspace"`, `bot: "<name>"`, `botHome: true`）。构建「Worktree Agent 会话」列表时**必须排除 `bot != null || botHome == true`** 的条目，防止 Bot 会话重复出现。
    - `agents[]` 条目包含 `paneKey`、`address`（`orca_session_id:<uuid>` 或 `term_<id>`）、`orcaSessionId`、`state`（`working`/`done` 等）、`agentType`、`prompt`、`taskTitle`、`displayName`、`conversationName`、`updatedAt`、`children`。
@@ -263,7 +264,7 @@ strip = true          # 剥离符号表与调试信息
 
 ### 6.1 窗口形态与行为
 
-- **尺寸与定位**：默认 `480 × 420`（逻辑像素，支持高 DPI 自动缩放），居中显示于当前鼠标所在显示器，窗口设为置顶（Always-on-Top）、无任务栏臃肿装饰（紧凑标题栏或自定义拖拽顶栏），不可最大化。
+- **尺寸与定位**：默认 `500 × 480`（逻辑像素，支持高 DPI 自动缩放），居中显示于当前显示器，窗口设为置顶（Always-on-Top）、不可最大化，采用 Raycast / Spotlight 极简风格。
 - **焦点策略**：浮层呈现后立即调用 Windows 前台激活并自动将键盘焦点置于底部「附言输入框」，用户触发微信「转发到其他应用 → Orca Drop」后可直接打字，无需移动鼠标。
 - **主题风格**：跟随系统浅色/深色主题（`prefers-color-scheme`），呈现接近 Windows 11 原生 Fluent 风格的紧凑卡片布局。
 
@@ -301,7 +302,7 @@ strip = true          # 剥离符号表与调试信息
 ### 6.3 关键交互细节
 
 - **统一 Session 选择器**：
-  - 严格分为三个展示分组：**「✨ 新建 Bot 会话」**、**「🤖 Bot 会话」**、**「🛠️ Worktree Agent 会话」**。
+  - 严格分为四个展示分组：**「✨ 新建 Bot 会话」**、**「🤖 Bot 会话」**、**「📌 已有 Item（支持挂原图附件）」**、**「🛠️ Worktree 活跃 Agent」**；选中已有 Item 时在顶部醒目标注将随消息通过 `--file` 附带的原图数量。
   - 输入关键词实时模糊过滤（匹配 Bot 名、会话标题、repo 名、branch 名、`agentType`、`conversationName`、`prompt`）。
   - 自动记住并预选上次使用的目标（若上次选中的是具体已失效会话，则平滑回退到同一 Bot 的新建会话或列表首项）。
   - 发现中展示轻量骨架屏/加载态，支持手动点击刷新按钮重新拉取会话列表。
@@ -337,20 +338,23 @@ orca-drop/
 │   ├── Assets/                 # 应用图标（Square44x44 / Square150x150 / StoreLogo）
 │   ├── install-sparse.ps1      # MakeAppx + 自签证书 + SignTool + Add-AppxPackage 注册脚本
 │   └── uninstall-sparse.ps1    # Remove-AppxPackage 卸载脚本
-└── src/
-    ├── main.rs                 # 程序入口：ShareTarget 激活主流程与 CLI 本地模拟/探针参数
-    ├── share.rs                # WinRT ShareTarget 激活、DataPackageView 提取与 ReportCompleted
-    ├── payload.rs              # 文本/图片/ZIP 解包（防 Zip Slip）、魔数后缀修正与收件箱原子落盘
-    ├── orca.rs                 # Orca CLI 强类型会话发现与多路由投递命令构造器
-    ├── ui/                     # （M2）tao + wry WebView2 浮层、IPC 与内嵌静态页面
-    └── notify.rs               # （M2）Windows Toast 通知发送（成功/失败反馈）
+├── src/
+│   ├── main.rs                 # 程序入口：ShareTarget 激活、CLI 调试与 --preview-ui / --smoke-ui-ms
+│   ├── share.rs                # WinRT ShareTarget 激活、DataPackageView 提取与 ReportCompleted
+│   ├── payload.rs              # 文本/图片/ZIP 解包（防 Zip Slip）、魔数后缀修正、收件箱落盘与剔除重建
+│   ├── orca.rs                 # Orca CLI 强类型会话/Item 发现与 4 类路由真实投递执行器
+│   ├── config.rs               # %LOCALAPPDATA%\OrcaDrop\config.json 上次目标记忆与配置读写
+│   ├── notify.rs               # Windows 原生 WinRT Toast 通知（失败静默兜底）
+│   ├── ui.rs                   # tao + wry WebView2 置顶浮层、自定义安全协议与异步 IPC 编排
+│   └── ui_assets/              # 编译期 include_str! 内嵌的 index.html / style.css / app.js
+└── README.md                   # 安装、使用与排查文档
 ```
 
 ---
 
 ## 8. 分阶段实施里程碑
 
-### M0：环境校验与 Orca CLI 外部投递探针
+### M0：环境校验与 Orca CLI 外部投递探针（已完成）
 
 **目标**：在写任何 WinRT / UI 代码之前，先通过命令行实测摸清本机 Orca CLI 的准确 JSON 结构、外部独立进程调用权限与全部投递路由参数，消除后续返工风险。
 
@@ -370,7 +374,7 @@ orca-drop/
   - *风险*：外部独立进程调用 `orca orchestration send` 投递 Worktree Agent 可能需要特定 `--from` 格式、身份参数或不同的命令入口。
   - *对策*：在 M0 阶段第一时间暴露并实测打通，必要时向 Orca CLI 侧确认正确调用约定后再进入 M2 编码。
 
-### M1：Sparse Package 注册与微信载荷捕获原型
+### M1：Sparse Package 注册与微信载荷捕获原型（已完成）
 
 **目标**：打通最小可运行的 `orca-drop.exe` + Sparse Package 链路，验证在微信 PC 4.x「转发到其他应用」中可见并能完整捕获文字、单图及合并转发 ZIP。
 
@@ -386,7 +390,7 @@ orca-drop/
   - *风险*：Sparse Package 激活时 `GetActivatedEventArgs` 在不同 Windows 10/11 构建版本上的 COM 线程模型（STA/MTA）兼容性问题；微信合并转发 ZIP 内部可能包含非 UTF-8 文件名或特殊子目录结构。
   - *对策*：在 M1 阶段即用真实微信 4.x 样本捕获并归档测试样例，覆盖纯文字、单图、多图 ZIP、无后缀文件四类用例；ZIP 解压文件名做容错解码并统一按序号重命名。
 
-### M2：浮层 UI、会话发现与端到端路由投递
+### M2：浮层 UI、会话发现与端到端路由投递（已完成，待 M4 真机验收）
 
 **目标**：实现完整的 `tao` + `wry` 浮层界面、Orca 全量会话发现、配置记忆、收件箱落盘、路由投递与 Windows Toast 通知。
 
@@ -403,7 +407,7 @@ orca-drop/
   - *风险*：Windows 前台窗口焦点抢占策略（`SetForegroundWindow` 限制）可能导致浮层弹出后输入框未自动获得键盘焦点。
   - *对策*：利用 ShareTarget 激活自带的前台激活权限窗口期立即创建并展示窗口，并在 WebView2 DOM Ready 后执行一次 `focus()` 双保险。
 
-### M3：一键打包/安装脚本与体积性能打磨
+### M3：一键打包/安装脚本与体积性能打磨（已完成，待 M4 管理员真机安装）
 
 **目标**：产出稳定、可重复执行的一键构建/安装/卸载流水线，将 Release 产物压至目标体积并消除所有视觉/体验瑕疵。
 

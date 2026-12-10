@@ -3,23 +3,33 @@
     Unregister the Orca Drop Windows Sparse Package (ShareTarget).
 .PARAMETER PackageName
     Appx package name defined in AppxManifest.xml Identity (default: OrcaDrop).
+.PARAMETER InstallDir
+    Deployed binary directory to remove when -RemoveFiles is specified (defaults to %LOCALAPPDATA%\OrcaDrop\app).
 .PARAMETER CertSubject
     Certificate subject to clean up when -RemoveCert is specified (default: CN=OrcaDropDev).
+.PARAMETER RemoveFiles
+    Also remove deployed binary/assets in InstallDir (inbox history in %LOCALAPPDATA%\OrcaDrop\inbox is preserved).
 .PARAMETER RemoveCert
     Also remove matching local self-signed development certificates.
 .PARAMETER DryRun
-    Show what would be removed without modifying Appx registrations or certificate stores.
+    Show what would be removed without modifying Appx registrations, files, or certificate stores.
 #>
 [CmdletBinding()]
 param(
     [string]$PackageName = "OrcaDrop",
+    [string]$InstallDir = "",
     [string]$CertSubject = "CN=OrcaDropDev",
+    [switch]$RemoveFiles,
     [switch]$RemoveCert,
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    $InstallDir = Join-Path $env:LOCALAPPDATA "OrcaDrop\app"
+}
 
 function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -39,6 +49,19 @@ if ($packages.Count -eq 0) {
             Write-Host "Removing Appx package: $($pkg.PackageFullName)"
             Remove-AppxPackage -Package $pkg.PackageFullName
         }
+    }
+}
+
+if ($RemoveFiles) {
+    if (Test-Path $InstallDir) {
+        if ($DryRun) {
+            Write-Host "[DryRun] Would remove deployed directory: $InstallDir"
+        } else {
+            Write-Host "Removing deployed directory: $InstallDir"
+            Remove-Item -Path $InstallDir -Recurse -Force
+        }
+    } else {
+        Write-Host "Deployed directory not found: $InstallDir"
     }
 }
 
