@@ -1,6 +1,8 @@
 # Orca Drop
 
-面向 Windows 10/11 的极简原生桥接工具：通过 Windows `ShareTarget`（Sparse Package）接收 **Windows PC 微信（4.x）**「转发到其他应用」发出的纯文字、截图以及多选合并转发 ZIP，弹出轻量 `tao + wry`（系统自带 Edge WebView2）置顶浮层供你补充附言并选择目标 Orca 会话，最终标准化落盘并投递到本机 Orca。
+面向 Windows 11 的极简原生桥接工具：通过 Windows `ShareTarget`（Sparse Package）接收 **Windows PC 微信（4.x）**「转发到其他应用」发出的纯文字、截图以及多选合并转发 ZIP，弹出轻量 `tao + wry`（系统自带 Edge WebView2）置顶浮层供你补充附言并选择目标 Orca 会话，最终标准化落盘并投递到本机 Orca。
+
+> **系统版本前置说明（实测结论）**：微信 PC 4.2 的「转发到其他应用」插件 `WinWeixinShare\shareSender.exe` 依赖微软 WinRT `TransferTargetWatcher` API，实测硬性要求 **Windows 11 Build 26100.7015+**（Windows 11 24H2 及以上）。在 Windows 10（如 Build 19045）上该微信入口列表为空，属于微信与系统 API 门槛限制，并非 `Orca Drop` 注册问题。本仓库当前版本已完整实现 Win11 `ShareTarget` + 轻量 WebView2 浮层与 Orca 投递，留待 Windows 11 24H2+ 环境直接安装验收。
 
 - **0 MB 常驻内存**：平时不驻留后台，由系统共享按需拉起，投递完成弹 Windows Toast 通知即退出。
 - **全目标投递**：支持 ✨ 新建 Bot 会话、🤖 Bot 已有会话 / Home Chat、📌 已有 Orca Item（支持 `--file` 附带原图附件）、🛠️ Worktree 活跃 Agent。
@@ -10,7 +12,8 @@
 
 ## 前置条件
 
-- Windows 10 (19041+) 或 Windows 11（内置 Edge WebView2 运行时）
+- **Windows 11 Build 26100.7015+（Windows 11 24H2 及以上，内置 Edge WebView2 运行时）**
+  - 微信 PC 4.2 的 `WinWeixinShare\shareSender.exe` 依赖 WinRT `TransferTargetWatcher` API；Windows 10（如 Build 19045）虽可本地编译、预览浮层（`--preview-ui`）及安装稀疏包，但微信「转发到其他应用」目标列表会为空。
 - 本机已安装并运行 **Orca**（`orca` CLI 在 `PATH` 中，或位于 `%LOCALAPPDATA%\Programs\orca\resources\bin\orca.exe`）
 - 如需本地编译与打包注册：
   - Rust `stable` 工具链（已由 [rust-toolchain.toml](rust-toolchain.toml) 固定）
@@ -83,7 +86,8 @@ powershell -ExecutionPolicy Bypass -File .\packaging\uninstall-sparse.ps1 -Remov
 
 ## 常见问题排查
 
-- **微信「转发到其他应用」里看不到 `Orca Drop`**
+- **微信「转发到其他应用」里看不到 `Orca Drop`（或列表为空）**
+  - **先确认 Windows 版本**：运行 `winver` 核对系统构建号是否达到 **Windows 11 Build 26100.7015+**（Windows 11 24H2+）。微信 PC 4.2 的 `WinWeixinShare\shareSender.exe` 强依赖 WinRT `TransferTargetWatcher` API，Windows 10（如 Build 19045）上列表为空属于系统 API 门槛限制，并非 `Orca Drop` 注册失败。
   - 确认已成功执行 `install-sparse.ps1`，可用 `Get-AppxPackage -Name OrcaDrop` 核查。
   - 若修改过清单，请确保 `packaging\AppxManifest.xml` 的 `DisplayName` 严禁包含 `微信` 或 `WeChat` 字样（会被微信 PC 过滤隐藏）。
 - **浮层提示找不到 `orca` 或拉不到会话**

@@ -2,7 +2,9 @@
 
 ## 1. 项目概述与目标边界
 
-**Orca Drop** 是一个面向 Windows 10/11 的极简原生桥接工具。它注册为系统级 `ShareTarget`（共享目标），用于接收 Windows PC 微信（4.x）通过「转发到其他应用」发出的纯文字与截图内容（含单条转发及多选合并转发的 ZIP 压缩包），拉起轻量置顶浮层供用户补充附言并选择目标 Orca 会话，最终标准化落盘并投递到本机 Orca。
+**Orca Drop** 是一个面向 Windows 11 的极简原生桥接工具。它注册为系统级 `ShareTarget`（共享目标），用于接收 Windows PC 微信（4.x）通过「转发到其他应用」发出的纯文字与截图内容（含单条转发及多选合并转发的 ZIP 压缩包），拉起轻量置顶浮层供用户补充附言并选择目标 Orca 会话，最终标准化落盘并投递到本机 Orca。
+
+> **系统版本实测前置约束**：微信 PC 4.2 的「转发到其他应用」插件 `WinWeixinShare\shareSender.exe` 依赖微软 WinRT `TransferTargetWatcher` API，实测硬性要求 **Windows 11 Build 26100.7015+**（Windows 11 24H2 及以上）。在 Windows 10（如 Build 19045）上该微信入口列表为空，属于微信与系统 API 门槛限制，非 `Orca Drop` 注册问题。当前仓库版本已完整实现 Win11 `ShareTarget` + 轻量 WebView2 浮层与 Orca 投递，留待 Windows 11 24H2+ 环境直接安装验收。
 
 ### 1.1 做什么（In Scope）
 
@@ -423,9 +425,11 @@ orca-drop/
   - *风险*：本机策略可能限制导入自签名根证书或执行未签名 PowerShell 脚本。
   - *对策*：安装脚本启动时明确检测管理员权限与 Windows SDK 路径，给出清晰的中文前置检查报错与指引。
 
-### M4：微信 PC 4.x 真机全场景实测验收
+### M4：微信 PC 4.x 真机全场景实测验收（待 Windows 11 24H2+ 环境执行）
 
-**目标**：脱离 Mock，在真实 Windows PC 微信 4.x 与本机 Orca 环境中执行端到端回归验收。
+**目标**：脱离 Mock，在满足 **Windows 11 Build 26100.7015+（24H2 及以上）** 的真实微信 PC 4.x 与本机 Orca 环境中直接安装并执行端到端回归验收。
+
+> **现状记录**：已在 Windows 10（Build 19045）实测确认微信 PC 4.2 的 `WinWeixinShare\shareSender.exe` 依赖 WinRT `TransferTargetWatcher` API（硬性要求 Windows 11 Build 26100.7015+），故 Win10 上微信分享目标列表为空属于微信与系统 API 门槛限制，而非 `Orca Drop` 注册问题。当前 `ShareTarget` + 轻量 WebView2 浮层与 Orca 投递完整版本已合入 `main` 留存，待 Windows 11 24H2+ 环境直接执行 `packaging/install-sparse.ps1` 后完成以下验收矩阵。
 
 - **核心任务**：
   1. 执行全场景实测矩阵：
